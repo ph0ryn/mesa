@@ -22,6 +22,11 @@
 #include "kosmickrisp/bridge/vk_to_mtl_map.h"
 #include "kosmickrisp/compiler/nir_to_msl.h"
 
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#include <stdlib.h>
+#endif
+
 #include "nir_builder.h"
 #include "nir_control_flow.h"
 #include "nir_lower_blend.h"
@@ -3003,6 +3008,49 @@ kk_rasterizes_stippled_lines(const struct vk_graphics_pipeline_state *state,
    }
 }
 
+#ifdef __APPLE__
+/* How many pipelines may be compiled at once. A game asks for them from a pool of
+ * eight threads, and Metal's compiler service then takes five of the ten cores of
+ * this fanless machine: the frames of the application wait for a core, and the
+ * machine keeps that heat. KK_COMPILE_CONCURRENCY caps it; 0, the default, keeps
+ * what the application asks for. */
+static dispatch_semaphore_t compile_gate;
+static pthread_once_t compile_gate_once = PTHREAD_ONCE_INIT;
+
+static void
+kk_compile_gate_init(void)
+{
+   const char *value = getenv("KK_COMPILE_CONCURRENCY");
+   int limit = value ? atoi(value) : 0;
+
+   if (limit > 0)
+      compile_gate = dispatch_semaphore_create(limit);
+}
+
+static void
+kk_compile_gate_wait(void)
+{
+   pthread_once(&compile_gate_once, kk_compile_gate_init);
+   if (compile_gate)
+      dispatch_semaphore_wait(compile_gate, DISPATCH_TIME_FOREVER);
+}
+
+static void
+kk_compile_gate_signal(void)
+{
+   if (compile_gate)
+      dispatch_semaphore_signal(compile_gate);
+}
+#endif
+
+static VkResult
+kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+                        struct vk_shader_compile_info *infos,
+                        const struct vk_graphics_pipeline_state *state,
+                        const struct vk_features *enabled_features,
+                        const VkAllocationCallbacks *pAllocator,
+                        struct vk_shader **shaders_out);
+
 static VkResult
 kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                    struct vk_shader_compile_info *infos,
@@ -3010,6 +3058,27 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                    const struct vk_features *enabled_features,
                    const VkAllocationCallbacks *pAllocator,
                    struct vk_shader **shaders_out)
+{
+#ifdef __APPLE__
+   kk_compile_gate_wait();
+   VkResult result = kk_compile_shaders_impl(device, shader_count, infos, state,
+                                             enabled_features, pAllocator,
+                                             shaders_out);
+   kk_compile_gate_signal();
+   return result;
+#else
+   return kk_compile_shaders_impl(device, shader_count, infos, state,
+                                  enabled_features, pAllocator, shaders_out);
+#endif
+}
+
+static VkResult
+kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+                        struct vk_shader_compile_info *infos,
+                        const struct vk_graphics_pipeline_state *state,
+                        const struct vk_features *enabled_features,
+                        const VkAllocationCallbacks *pAllocator,
+                        struct vk_shader **shaders_out)
 {
    VkResult result = VK_SUCCESS;
    struct kk_device *dev = container_of(device, struct kk_device, vk);
