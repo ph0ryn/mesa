@@ -7,6 +7,8 @@
 #include "mtl_compiler.h"
 #include "mtl_format.h"
 
+#include "util/u_debug.h"
+
 #include <Metal/MTL4Archive.h>
 #include <Metal/MTL4ComputePipeline.h>
 #include <Metal/MTL4LibraryDescriptor.h>
