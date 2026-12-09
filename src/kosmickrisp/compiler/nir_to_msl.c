@@ -2583,37 +2583,31 @@ msl_optimize_nir(struct nir_shader *nir)
    do {
       progress = false;
 
-      /* What the emitter needs, repeated until it settles: no copies, no
-       * variables, no derefs, and no packed or vector ALU. */
       NIR_PASS(progress, nir, nir_split_var_copies);
       NIR_PASS(progress, nir, nir_split_struct_vars, nir_var_function_temp);
       NIR_PASS(progress, nir, nir_lower_var_copies);
       NIR_PASS(progress, nir, nir_lower_vars_to_ssa);
+      NIR_PASS(progress, nir, nir_opt_undef);
+      NIR_PASS(progress, nir, nir_opt_dce);
+      NIR_PASS(progress, nir, nir_opt_cse);
+      NIR_PASS(progress, nir, nir_opt_dead_cf);
+      NIR_PASS(progress, nir, nir_opt_copy_prop);
       NIR_PASS(progress, nir, nir_opt_deref);
+      NIR_PASS(progress, nir, nir_opt_constant_folding);
       NIR_PASS(progress, nir, nir_opt_copy_prop_vars);
       NIR_PASS(progress, nir, nir_opt_dead_write_vars);
       NIR_PASS(progress, nir, nir_opt_combine_stores, nir_var_all);
       NIR_PASS(progress, nir, nir_remove_dead_variables, nir_var_function_temp,
                NULL);
+      NIR_PASS(progress, nir, nir_opt_algebraic);
+      NIR_PASS(progress, nir, nir_opt_if, 0);
+      NIR_PASS(progress, nir, nir_opt_remove_phis);
+      NIR_PASS(progress, nir, nir_opt_loop);
+      NIR_PASS(progress, nir, nir_opt_licm, NULL);
       NIR_PASS(progress, nir, nir_lower_pack);
       NIR_PASS(progress, nir, nir_lower_alu_to_scalar, kk_scalarize_filter,
                NULL);
    } while (progress);
-   /* The passes that only make the generated code smaller ran to a fixpoint in
-    * nir_opts() before this, and they repeat the whole shader on every round
-    * here: once is what they are worth, before the stores are shrunk and after
-    * the phis are gone, which nir_opt_shrink_stores needs. */
-   NIR_PASS(_, nir, nir_opt_undef);
-   NIR_PASS(_, nir, nir_opt_dce);
-   NIR_PASS(_, nir, nir_opt_cse);
-   NIR_PASS(_, nir, nir_opt_dead_cf);
-   NIR_PASS(_, nir, nir_opt_copy_prop);
-   NIR_PASS(_, nir, nir_opt_constant_folding);
-   NIR_PASS(_, nir, nir_opt_algebraic);
-   NIR_PASS(_, nir, nir_opt_if, 0);
-   NIR_PASS(_, nir, nir_opt_remove_phis);
-   NIR_PASS(_, nir, nir_opt_loop);
-   NIR_PASS(_, nir, nir_opt_licm, NULL);
    /* nir_opt_shrink_stores needs to go after nir_opt_remove_phis since
     * writes may be dependent on phis. We could have a situation such that the
     * stored vector can be (valid,undef,undef,undef) or
