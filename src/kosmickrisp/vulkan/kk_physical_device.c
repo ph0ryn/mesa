@@ -1064,6 +1064,28 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
    char timestamp[BLAKE3_HEX_LEN];
    _mesa_blake3_format(timestamp, blake3);
 
+   /* By default the cache of this build is its own: a driver that was built again may compile
+    * MSL differently, and the entries of the build before must not be read then. An iteration
+    * that changes no shader compiler pays for that with every shader compiled again, so
+    * KK_SHADER_CACHE_BUILD_KEY=0 leaves the build out of the key and keeps the cache across
+    * builds of the same GPU, MSL version and workarounds. */
+   if (!debug_get_bool_option("KK_SHADER_CACHE_BUILD_KEY", true)) {
+      blake3_hasher h;
+      _mesa_blake3_init(&h);
+      _mesa_blake3_update(&h, &pdev->info.gpu_apple_family,
+                          sizeof(pdev->info.gpu_apple_family));
+      _mesa_blake3_update(&h, &pdev->info.msl_version,
+                          sizeof(pdev->info.msl_version));
+      _mesa_blake3_update(&h, &pdev->settings.disabled_workarounds,
+                          sizeof(pdev->settings.disabled_workarounds));
+      _mesa_blake3_update(&h, &instance->drirc.misc.position_always_invariant,
+                          sizeof(instance->drirc.misc.position_always_invariant));
+
+      unsigned char stable[BLAKE3_KEY_LEN];
+      _mesa_blake3_final(&h, stable);
+      _mesa_blake3_format(timestamp, stable);
+   }
+
    pdev->vk.disk_cache =
       disk_cache_create(renderer, timestamp, pdev->settings.disabled_workarounds);
    if (pdev->vk.disk_cache != NULL) {
