@@ -22,6 +22,12 @@
 #include "kosmickrisp/bridge/vk_to_mtl_map.h"
 #include "kosmickrisp/compiler/nir_to_msl.h"
 
+#include "util/u_atomic.h"
+
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+
 #include "nir_builder.h"
 #include "nir_control_flow.h"
 #include "nir_lower_blend.h"
@@ -2993,6 +2999,46 @@ kk_rasterizes_stippled_lines(const struct vk_graphics_pipeline_state *state,
    }
 }
 
+/* How many pipelines this process is compiling at once. A game compiles pipelines
+ * from a pool of its own threads (vkd3d-proton's PSOPrecompilePool), and on a
+ * fanless machine eight of them at once take every core the frame needs: the
+ * frames of the compile wait, and the machine throttles. Metal's compiler
+ * service takes the QoS of the thread that asks it for a compile, so a compile
+ * that is not alone asks at UTILITY, and the frames keep the cores. */
+#ifdef __APPLE__
+static int32_t compile_in_flight;
+
+static qos_class_t
+kk_compile_lower_qos(void)
+{
+   qos_class_t prev = QOS_CLASS_UNSPECIFIED;
+
+   if (p_atomic_inc_return(&compile_in_flight) <= 1)
+      return prev;
+
+   if (pthread_get_qos_class_np(pthread_self(), &prev, NULL) != 0)
+      prev = QOS_CLASS_UNSPECIFIED;
+   pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+   return prev;
+}
+
+static void
+kk_compile_restore_qos(qos_class_t prev)
+{
+   if (prev != QOS_CLASS_UNSPECIFIED)
+      pthread_set_qos_class_self_np(prev, 0);
+   p_atomic_dec(&compile_in_flight);
+}
+#endif
+
+static VkResult
+kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+                        struct vk_shader_compile_info *infos,
+                        const struct vk_graphics_pipeline_state *state,
+                        const struct vk_features *enabled_features,
+                        const VkAllocationCallbacks *pAllocator,
+                        struct vk_shader **shaders_out);
+
 static VkResult
 kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                    struct vk_shader_compile_info *infos,
@@ -3000,6 +3046,27 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                    const struct vk_features *enabled_features,
                    const VkAllocationCallbacks *pAllocator,
                    struct vk_shader **shaders_out)
+{
+#ifdef __APPLE__
+   qos_class_t prev = kk_compile_lower_qos();
+   VkResult result = kk_compile_shaders_impl(device, shader_count, infos, state,
+                                             enabled_features, pAllocator,
+                                             shaders_out);
+   kk_compile_restore_qos(prev);
+   return result;
+#else
+   return kk_compile_shaders_impl(device, shader_count, infos, state,
+                                  enabled_features, pAllocator, shaders_out);
+#endif
+}
+
+static VkResult
+kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+                        struct vk_shader_compile_info *infos,
+                        const struct vk_graphics_pipeline_state *state,
+                        const struct vk_features *enabled_features,
+                        const VkAllocationCallbacks *pAllocator,
+                        struct vk_shader **shaders_out)
 {
    VkResult result = VK_SUCCESS;
    struct kk_device *dev = container_of(device, struct kk_device, vk);
