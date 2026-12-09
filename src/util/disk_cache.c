@@ -138,12 +138,6 @@ disk_cache_type_create(const char *gpu_name,
     */
    if (strcmp(driver_id, "make_check_uncompressed") == 0)
       cache->compression_disabled = true;
-   /* Every entry is deflated before it is written, on the thread that writes the cache, and
-    * an application that compiles tens of thousands of shaders spends a fifth of that compile
-    * in deflate. MESA_SHADER_CACHE_COMPRESS=0 trades disk space for that time. The setting has
-    * to be the same for reading, so entries written under the other one are misses. */
-   if (!debug_get_bool_option("MESA_SHADER_CACHE_COMPRESS", true))
-      cache->compression_disabled = true;
 
    if (cache_type == DISK_CACHE_SINGLE_FILE) {
       if (!disk_cache_load_cache_index_foz(local, cache))
