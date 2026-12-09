@@ -23,6 +23,7 @@
 #include "kosmickrisp/compiler/nir_to_msl.h"
 
 #include "util/u_atomic.h"
+#include "util/u_debug.h"
 
 #ifdef __APPLE__
 #include <pthread/qos.h>
@@ -3011,30 +3012,40 @@ kk_rasterizes_stippled_lines(const struct vk_graphics_pipeline_state *state,
 
 /* How many pipelines this process is compiling at once. A game compiles pipelines
  * from a pool of its own threads (vkd3d-proton's PSOPrecompilePool), and on a
- * fanless machine eight of them at once take every core the frame needs: the
- * frames of the compile wait, and the machine throttles. Metal's compiler
- * service takes the QoS of the thread that asks it for a compile, so a compile
- * that is not alone asks at UTILITY, and the frames keep the cores. */
+ * fanless machine eight of them at once take every core the frame needs: a window
+ * of the game showed 6.0 cores of compile with its render thread waiting 110 s for
+ * a core, and frames stalled by seconds. Metal's compiler service takes the QoS of
+ * the thread that asks it for a compile, so a compile that is not alone asks at
+ * UTILITY and the frame keeps the cores. A single compile, such as the one an
+ * on-demand pipeline creation starts on the render thread, keeps its own QoS and
+ * stays fast. */
 #ifdef __APPLE__
 static int32_t compile_in_flight;
 
-static qos_class_t
-kk_compile_lower_qos(void)
+/* Lowers the calling thread's QoS when another compile is in flight. Returns
+ * whether that thread was counted, and the QoS to restore. */
+static bool
+kk_compile_lower_qos(qos_class_t *prev)
 {
-   qos_class_t prev = QOS_CLASS_UNSPECIFIED;
-
+   *prev = QOS_CLASS_UNSPECIFIED;
    if (p_atomic_inc_return(&compile_in_flight) <= 1)
-      return prev;
+      return false;
 
-   if (pthread_get_qos_class_np(pthread_self(), &prev, NULL) != 0)
-      prev = QOS_CLASS_UNSPECIFIED;
+   /* KK_COMPILE_QOS=0 keeps every compile at the QoS of the thread that asked for it */
+   if (!debug_get_bool_option("KK_COMPILE_QOS", true))
+      return true;
+
+   if (pthread_get_qos_class_np(pthread_self(), prev, NULL) != 0)
+      *prev = QOS_CLASS_UNSPECIFIED;
    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-   return prev;
+   return true;
 }
 
 static void
-kk_compile_restore_qos(qos_class_t prev)
+kk_compile_restore_qos(bool counted, qos_class_t prev)
 {
+   if (!counted)
+      return;
    if (prev != QOS_CLASS_UNSPECIFIED)
       pthread_set_qos_class_self_np(prev, 0);
    p_atomic_dec(&compile_in_flight);
@@ -3058,11 +3069,12 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                    struct vk_shader **shaders_out)
 {
 #ifdef __APPLE__
-   qos_class_t prev = kk_compile_lower_qos();
+   qos_class_t prev;
+   bool counted = kk_compile_lower_qos(&prev);
    VkResult result = kk_compile_shaders_impl(device, shader_count, infos, state,
                                              enabled_features, pAllocator,
                                              shaders_out);
-   kk_compile_restore_qos(prev);
+   kk_compile_restore_qos(counted, prev);
    return result;
 #else
    return kk_compile_shaders_impl(device, shader_count, infos, state,
