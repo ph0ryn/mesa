@@ -76,6 +76,19 @@ kk_timeline_wait(struct vk_device *device, struct vk_sync *sync,
       timeout_ms =
          (rel_timeout_ns / 1000000) + (rel_timeout_ns % 1000000 ? 1 : 0);
    }
+   /* A wait without a deadline is Metal's own wait. Sliced into 100 ms steps it woke the
+    * waiting thread ten times a second for nothing, on every thread that waits for a fence
+    * without one (vkd3d-proton has two). A sliced wait exists to notice a lost device, which
+    * a wait that never ends cannot do; the next submission sees the loss instead. */
+   if (timeout_ms == OS_TIMEOUT_INFINITE) {
+      return mtl_shared_event_wait_until_signaled_value(timeline->mtl_handle,
+                                                       wait_value,
+                                                       OS_TIMEOUT_INFINITE)
+                ? VK_SUCCESS
+                : (vk_device_is_lost(device) ? VK_ERROR_DEVICE_LOST
+                                             : VK_SUCCESS);
+   }
+
    const uint64_t slice_ms = 100u;
    for (;;) {
       const uint64_t wait_ms = MIN2(timeout_ms, slice_ms);
@@ -86,11 +99,9 @@ kk_timeline_wait(struct vk_device *device, struct vk_sync *sync,
       if (vk_device_is_lost(device))
          return VK_ERROR_DEVICE_LOST;
 
-      if (timeout_ms != OS_TIMEOUT_INFINITE) {
-         if (timeout_ms <= slice_ms)
-            return VK_TIMEOUT;
-         timeout_ms -= wait_ms;
-      }
+      if (timeout_ms <= slice_ms)
+         return VK_TIMEOUT;
+      timeout_ms -= wait_ms;
    }
 }
 
