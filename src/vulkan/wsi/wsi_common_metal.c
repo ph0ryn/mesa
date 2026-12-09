@@ -861,6 +861,25 @@ wsi_metal_fetch_complete(void *present_info_ptr, CAMetalDrawable *drawable)
    wsi_metal_release_present_info(present_info);
 }
 
+/* Starts a fetch of the next drawable, unless one is on its way or one waits
+ * for an acquire. Called with present_info->mutex held: an acquire starts it
+ * when it finds none, and a present starts it after the frame went out, so
+ * that the compositor's part of the wait overlaps the application's next
+ * frame instead of preceding it. */
+static void
+wsi_metal_swapchain_start_fetch_locked(struct wsi_metal_swapchain *chain)
+{
+   struct wsi_metal_present_info *present_info = chain->present_info;
+
+   if (present_info->fetch_done || present_info->fetch_running)
+      return;
+
+   present_info->fetch_running = true;
+   wsi_metal_retain_present_info(present_info);
+   wsi_metal_layer_fetch_drawable(present_info->fetch_queue, chain->layer,
+                                  wsi_metal_fetch_complete, present_info);
+}
+
 static VkResult
 wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
                                        const VkAcquireNextImageInfoKHR *info,
@@ -895,12 +914,7 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
       chain->base.fences[chain->last_presented_index] : VK_NULL_HANDLE;
 
    mtx_lock(&present_info->mutex);
-   if (!present_info->fetch_done && !present_info->fetch_running) {
-      present_info->fetch_running = true;
-      wsi_metal_retain_present_info(present_info);
-      wsi_metal_layer_fetch_drawable(present_info->fetch_queue, chain->layer,
-                                     wsi_metal_fetch_complete, present_info);
-   }
+   wsi_metal_swapchain_start_fetch_locked(chain);
    bool window_queried = false;
    while (!present_info->fetch_done) {
       const uint64_t now = os_time_get_nano();
@@ -1200,6 +1214,16 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
       /* Blit is already recorded, just present now */
       wsi_metal_layer_present(&image->drawable, min_duration);
    }
+
+   /* The compositor hands a drawable back only once this frame is on its way
+    * out, so the fetch of the next one starts here: its wait then runs beside
+    * the application's next frame rather than in front of it. A window that
+    * shows nothing gets no drawable for a second, which the fetch thread
+    * waits out without the application waiting for it. */
+   struct wsi_metal_present_info *next = chain->present_info;
+   mtx_lock(&next->mutex);
+   wsi_metal_swapchain_start_fetch_locked(chain);
+   mtx_unlock(&next->mutex);
 
    uint32_t width = 0u, height = 0u;
    wsi_metal_layer_size(chain->layer, &width, &height);
