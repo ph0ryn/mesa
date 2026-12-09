@@ -2589,10 +2589,6 @@ msl_optimize_nir(struct nir_shader *nir)
       NIR_PASS(progress, nir, nir_split_struct_vars, nir_var_function_temp);
       NIR_PASS(progress, nir, nir_lower_var_copies);
       NIR_PASS(progress, nir, nir_lower_vars_to_ssa);
-      /* undef has to go before the emitter reads the shader: a surviving one has
-       * no type it can print, and the MSL it writes then says UNTYPED!. */
-      NIR_PASS(progress, nir, nir_opt_undef);
-      NIR_PASS(progress, nir, nir_opt_dce);
       NIR_PASS(progress, nir, nir_opt_deref);
       NIR_PASS(progress, nir, nir_opt_copy_prop_vars);
       NIR_PASS(progress, nir, nir_opt_dead_write_vars);
@@ -2607,6 +2603,8 @@ msl_optimize_nir(struct nir_shader *nir)
     * nir_opts() before this, and they repeat the whole shader on every round
     * here: once is what they are worth, before the stores are shrunk and after
     * the phis are gone, which nir_opt_shrink_stores needs. */
+   NIR_PASS(_, nir, nir_opt_undef);
+   NIR_PASS(_, nir, nir_opt_dce);
    NIR_PASS(_, nir, nir_opt_cse);
    NIR_PASS(_, nir, nir_opt_dead_cf);
    NIR_PASS(_, nir, nir_opt_copy_prop);
