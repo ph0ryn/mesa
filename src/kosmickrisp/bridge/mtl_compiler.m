@@ -171,12 +171,6 @@ kk_idx_path_for_archive(NSString *arcPath)
    return [arcPath stringByAppendingString:@".idx"];
 }
 
-static bool
-kk_idx_exists_for_archive(NSString *arcPath)
-{
-   return access([kk_idx_path_for_archive(arcPath) fileSystemRepresentation], R_OK) == 0;
-}
-
 static NSString *
 kk_sanitize_component(NSString *raw)
 {
@@ -719,19 +713,12 @@ kk_flush_all_caches_atexit(void)
    kk_prune_lru_budget(_envDir ?: _cacheDir, _cacheDir, _sessionStart, _maxBytes);
 
    NSUInteger indexedCount = 0;
-   NSUInteger unindexedCount = 0;
    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:_cacheDir error:nil];
    NSArray<NSString *> *sorted = [entries sortedArrayUsingSelector:@selector(compare:)];
    for (NSString *name in sorted) {
       if (![name hasSuffix:@".mtlarc"])
          continue;
       NSString *fullPath = [_cacheDir stringByAppendingPathComponent:name];
-      if (!kk_idx_exists_for_archive(fullPath)) {
-         /* Written before the index went in beside a shard, so nothing can look a pipeline up
-          * in it: loading it would only search it linearly on every miss. */
-         unindexedCount++;
-         continue;
-      }
       NSURL *url = [NSURL fileURLWithPath:fullPath];
       NSError *err = nil;
       id<MTL4Archive> arc = [_device newArchiveWithURL:url error:&err];
@@ -758,9 +745,9 @@ kk_flush_all_caches_atexit(void)
       return nil;
    }
 
-   fprintf(stderr, "KosmicKrisp: pipeline archive cache ready (%lu shards loaded, %lu indexed, %lu without an index skipped from %s, budget=%llu MiB)\n",
-           (unsigned long)_archives.count, (unsigned long)indexedCount, (unsigned long)unindexedCount,
-           [_cacheDir UTF8String], (unsigned long long)(_maxBytes / (1024ULL * 1024ULL)));
+   fprintf(stderr, "KosmicKrisp: pipeline archive cache ready (%lu shards loaded, %lu indexed from %s, budget=%llu MiB)\n",
+           (unsigned long)_archives.count, (unsigned long)indexedCount, [_cacheDir UTF8String],
+           (unsigned long long)(_maxBytes / (1024ULL * 1024ULL)));
 
    pthread_mutex_lock(&g_caches_lock);
    if (!g_active_caches)
