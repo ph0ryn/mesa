@@ -490,10 +490,36 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
    return result;
 }
 
+static uint64_t
+kk_now_ns(void)
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* A submit that takes milliseconds says where its time went: the frames of the game wait for
+ * it, and the log's own slow-frame lines cannot say which part of the submit held them. */
+static void
+kk_submit_report(uint64_t total_ns, uint64_t waits_ns, uint64_t residency_ns,
+                 uint64_t sparse_ns, uint32_t command_buffers)
+{
+   if (total_ns < 5000000ull)
+      return;
+
+   fprintf(stderr,
+           "KosmicKrisp: a submit of %u command buffers took %.1f ms "
+           "(waits %.1f, residency %.1f, sparse %.1f, command buffers %.1f)\n",
+           command_buffers, total_ns / 1e6, waits_ns / 1e6, residency_ns / 1e6,
+           sparse_ns / 1e6, (total_ns - waits_ns - residency_ns - sparse_ns) / 1e6);
+}
+
 static VkResult
 kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
 {
    struct kk_device *dev = kk_queue_device(queue);
+   const uint64_t submit_begin = kk_now_ns();
+   uint64_t waits_ns = 0, residency_ns = 0, sparse_ns = 0;
 
    for (struct vk_sync_wait *wait = submit->waits,
                             *end = submit->waits + submit->wait_count;
@@ -502,11 +528,13 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
          container_of(wait->sync, struct kk_sync_timeline, base);
       mtl_wait_for_event(queue->mtl_handle, sync->mtl_handle, wait->wait_value);
    }
+   waits_ns = kk_now_ns() - submit_begin;
 
    /* Ensure any changes to residency are propagated before we submit any
     * work. All resources should have been allocated before submission.
     * Otherwise, users are playing with fire. */
    kk_device_make_resources_resident(dev);
+   residency_ns = kk_now_ns() - submit_begin - waits_ns;
 
    if (vk_queue_submit_has_bind(submit)) {
       struct util_dynarray fills = UTIL_DYNARRAY_INIT;
@@ -517,6 +545,7 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
          util_dynarray_begin(&fills),
          util_dynarray_num_elements(&fills, struct mtl_buffer_fill));
       util_dynarray_fini(&fills);
+      sparse_ns = kk_now_ns() - submit_begin - waits_ns - residency_ns;
    }
 
    for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
@@ -558,6 +587,9 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
       mtl_signal_event(queue->mtl_handle, sync->mtl_handle,
                        signal->signal_value);
    }
+
+   kk_submit_report(kk_now_ns() - submit_begin, waits_ns, residency_ns,
+                    sparse_ns, submit->command_buffer_count);
 
    return VK_SUCCESS;
 }
