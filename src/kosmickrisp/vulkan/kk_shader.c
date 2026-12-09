@@ -217,6 +217,7 @@ enum kk_feature_key {
    KK_FEAT_SAMPLER_MINMAX = BITFIELD_BIT(3),
    KK_FEAT_SPARSE_RESIDENCY = BITFIELD_BIT(4),
    KK_FEAT_NON_SEAMLESS_CUBE = BITFIELD_BIT(5),
+   KK_FEAT_PIPELINE_STATS = BITFIELD_BIT(6),
 };
 
 static enum kk_feature_key
@@ -237,6 +238,9 @@ kk_make_feature_key(const struct vk_features *feats,
       key |= KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED;
    if (feats->nonSeamlessCubeMap)
       key |= KK_FEAT_NON_SEAMLESS_CUBE;
+   /* An entry with the statistics MSL beside the shader is not the entry without it */
+   if (feats->pipelineStatisticsQuery)
+      key |= KK_FEAT_PIPELINE_STATS;
    return key;
 }
 
@@ -2032,7 +2036,13 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
                false);
    }
 
-   if (stage == MESA_SHADER_FRAGMENT) {
+   /* A second MSL that counts invocations, for VK_QUERY_TYPE_PIPELINE_STATISTICS
+    * queries alone. Only a device that enabled the pipelineStatisticsQuery
+    * feature may create such a pool (VUID-VkQueryPoolCreateInfo-queryType-00791),
+    * so without it nothing can ask for this MSL: it would be half of every fragment
+    * shader's cache entry, in the compile and in every start that reads it. */
+   if (stage == MESA_SHADER_FRAGMENT &&
+       dev->vk.enabled_features.pipelineStatisticsQuery) {
       nir_shader *counted = nir_shader_clone(NULL, nir);
       kk_nir_count_fs_invocations(counted);
       kk_compile_msl(pdev, counted, stage, state, &shader->fs_stats,
