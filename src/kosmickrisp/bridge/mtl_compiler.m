@@ -732,9 +732,11 @@ kk_flush_all_caches_atexit(void)
          continue;
       NSString *fullPath = [_cacheDir stringByAppendingPathComponent:name];
       /* A shard without an index is searched linearly on every miss, and loading it maps its
-       * whole file. KK_PIPELINE_CACHE_INDEXED_ONLY=1 leaves such shards to the LRU budget; the
-       * default loads them, since the pipelines they hold would otherwise be compiled again. */
-      if (debug_get_bool_option("KK_PIPELINE_CACHE_INDEXED_ONLY", false) &&
+       * whole file: the shards written before the index went in beside one came to 2.7 GB and
+       * half a second of every start, and their pipelines are compiled again either way often
+       * enough that the frames do not tell the two apart. KK_PIPELINE_CACHE_INDEXED_ONLY=0
+       * loads them. */
+      if (debug_get_bool_option("KK_PIPELINE_CACHE_INDEXED_ONLY", true) &&
           !kk_idx_exists_for_archive(fullPath)) {
          unindexed++;
          continue;
