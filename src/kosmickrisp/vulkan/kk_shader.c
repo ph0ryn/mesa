@@ -3284,47 +3284,73 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
 {
    struct kk_shader *shader = container_of(vk_shader, struct kk_shader, vk);
 
+   if (shader->msl_data[shader->info.stage].code == NULL ||
+       shader->msl_data[shader->info.stage].entrypoint_name == NULL)
+      return false;
+
    blob_write_bytes(blob, &shader->info, sizeof(shader->info));
    kk_msl_serialize(&shader->msl_data[shader->info.stage], blob);
    if (shader->info.stage == MESA_SHADER_VERTEX) {
       u_foreach_bit(stage, shader->info.vs.additional_stages_bits) {
+         if (shader->msl_data[stage].code == NULL ||
+             shader->msl_data[stage].entrypoint_name == NULL)
+            return false;
          kk_msl_serialize(&shader->msl_data[stage], blob);
       }
    }
-   if (kk_has_gs_main(&shader->info))
+   if (kk_has_gs_main(&shader->info)) {
+      if (shader->gs_main.code == NULL || shader->gs_main.entrypoint_name == NULL)
+         return false;
       kk_msl_serialize(&shader->gs_main, blob);
+   }
 
    const struct poly_gs_info *gs = kk_shader_gs_info(&shader->info);
-   if (gs && gs->count_words && !gs->materialize)
+   if (gs && gs->count_words && !gs->materialize) {
+      if (shader->gs_count.code == NULL || shader->gs_count.entrypoint_name == NULL)
+         return false;
       kk_msl_serialize(&shader->gs_count, blob);
-   if (gs && gs->xfb)
+   }
+   if (gs && gs->xfb) {
+      if (shader->gs_pre.code == NULL || shader->gs_pre.entrypoint_name == NULL)
+         return false;
       kk_msl_serialize(&shader->gs_pre, blob);
-   if (shader->info.has_fs_stats)
+   }
+   if (shader->info.has_fs_stats) {
+      if (shader->fs_stats.code == NULL || shader->fs_stats.entrypoint_name == NULL)
+         return false;
       kk_msl_serialize(&shader->fs_stats, blob);
+   }
 
    return !blob->out_of_memory;
 }
 
 static VkResult
-kk_msl_deserialize(struct blob_reader *blob, struct msl_compile_data *data)
+kk_msl_deserialize_view(struct blob_reader *blob, struct msl_compile_data *data)
 {
    const uint32_t entrypoint_length = blob_read_uint32(blob);
    const uint32_t code_length = blob_read_uint32(blob);
-   data->entrypoint_name = ralloc_array(NULL, char, entrypoint_length);
-   if (data->entrypoint_name == NULL)
-      return VK_ERROR_OUT_OF_HOST_MEMORY;
-
-   data->code = ralloc_array(NULL, char, code_length);
-   if (data->code == NULL)
-      return VK_ERROR_OUT_OF_HOST_MEMORY;
-
-   blob_copy_bytes(blob, (void *)data->entrypoint_name, entrypoint_length);
-   blob_copy_bytes(blob, (void *)data->code, code_length);
-
-   if (blob->overrun)
+   if (blob->overrun || entrypoint_length == 0 || code_length == 0)
       return VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
 
+   const char *ep = blob_read_bytes(blob, entrypoint_length);
+   const char *code = blob_read_bytes(blob, code_length);
+   if (blob->overrun || ep == NULL || code == NULL ||
+       ep[entrypoint_length - 1] != '\0' || code[code_length - 1] != '\0')
+      return VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
+
+   data->entrypoint_name = (char *)ep;
+   data->code = (char *)code;
    return VK_SUCCESS;
+}
+
+static void
+kk_shader_clear_msl_views(struct kk_shader *shader)
+{
+   memset(shader->msl_data, 0, sizeof(shader->msl_data));
+   memset(&shader->gs_main, 0, sizeof(shader->gs_main));
+   memset(&shader->gs_count, 0, sizeof(shader->gs_count));
+   memset(&shader->gs_pre, 0, sizeof(shader->gs_pre));
+   memset(&shader->fs_stats, 0, sizeof(shader->fs_stats));
 }
 
 static VkResult
@@ -3345,44 +3371,47 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
    if (shader == NULL)
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   VkResult result = kk_msl_deserialize(blob, &shader->msl_data[info.stage]);
+   /* Point directly into the temporary disk-cache blob while building the
+    * Metal pipeline so we never allocate gigabytes of MSL strings in the
+    * default malloc zone. Clear the views before returning or destroying. */
+   VkResult result = kk_msl_deserialize_view(blob, &shader->msl_data[info.stage]);
    if (result != VK_SUCCESS)
-      goto fail;
+      goto fail_views;
 
    shader->info = info;
    kk_device_lock_atomic64(dev, shader->info.atomic64_locked);
 
    if (shader->info.stage == MESA_SHADER_VERTEX) {
       u_foreach_bit(stage, shader->info.vs.additional_stages_bits) {
-         result = kk_msl_deserialize(blob, &shader->msl_data[stage]);
+         result = kk_msl_deserialize_view(blob, &shader->msl_data[stage]);
          if (result != VK_SUCCESS)
-            goto fail;
+            goto fail_views;
       }
    }
 
    if (kk_has_gs_main(&info)) {
-      result = kk_msl_deserialize(blob, &shader->gs_main);
+      result = kk_msl_deserialize_view(blob, &shader->gs_main);
       if (result != VK_SUCCESS)
-         goto fail;
+         goto fail_views;
    }
 
    const struct poly_gs_info *gs = kk_shader_gs_info(&info);
    if (gs && gs->count_words && !gs->materialize) {
-      result = kk_msl_deserialize(blob, &shader->gs_count);
+      result = kk_msl_deserialize_view(blob, &shader->gs_count);
       if (result != VK_SUCCESS)
-         goto fail;
+         goto fail_views;
    }
 
    if (gs && gs->xfb) {
-      result = kk_msl_deserialize(blob, &shader->gs_pre);
+      result = kk_msl_deserialize_view(blob, &shader->gs_pre);
       if (result != VK_SUCCESS)
-         goto fail;
+         goto fail_views;
    }
 
    if (info.has_fs_stats) {
-      result = kk_msl_deserialize(blob, &shader->fs_stats);
+      result = kk_msl_deserialize_view(blob, &shader->fs_stats);
       if (result != VK_SUCCESS)
-         goto fail;
+         goto fail_views;
    }
 
    if (info.stage == MESA_SHADER_COMPUTE) {
@@ -3397,13 +3426,33 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
    }
 
    if (result != VK_SUCCESS)
-      goto fail;
+      goto fail_views;
+
+   /* Only retain owned copies if lazy stats pipeline compilation may need them
+    * later in kk_shader_get_stats_pipeline(). */
+   struct msl_compile_data vs_view = shader->msl_data[MESA_SHADER_VERTEX];
+   struct msl_compile_data fs_stats_view = shader->fs_stats;
+   kk_shader_clear_msl_views(shader);
+
+   if (info.stage == MESA_SHADER_VERTEX && info.has_fs_stats) {
+      kk_msl_copy(&shader->msl_data[MESA_SHADER_VERTEX], &vs_view);
+      kk_msl_copy(&shader->fs_stats, &fs_stats_view);
+      if (shader->msl_data[MESA_SHADER_VERTEX].code == NULL ||
+          shader->msl_data[MESA_SHADER_VERTEX].entrypoint_name == NULL ||
+          shader->fs_stats.code == NULL ||
+          shader->fs_stats.entrypoint_name == NULL) {
+         result = VK_ERROR_OUT_OF_HOST_MEMORY;
+         goto fail_owned;
+      }
+   }
 
    *shader_out = &shader->vk;
 
    return VK_SUCCESS;
 
-fail:
+fail_views:
+   kk_shader_clear_msl_views(shader);
+fail_owned:
    kk_shader_destroy(&dev->vk, shader, pAllocator);
    return vk_error(dev, result);
 }
