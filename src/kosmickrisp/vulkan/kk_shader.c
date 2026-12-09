@@ -3012,8 +3012,10 @@ kk_rasterizes_stippled_lines(const struct vk_graphics_pipeline_state *state,
 /* How many pipelines may be compiled at once. A game asks for them from a pool of
  * eight threads, and Metal's compiler service then takes five of the ten cores of
  * this fanless machine: the frames of the application wait for a core, and the
- * machine keeps that heat. KK_COMPILE_CONCURRENCY caps it; 0, the default, keeps
- * what the application asks for. */
+ * machine keeps that heat. Three at a time filled the same cache in the same
+ * wall time while the frames kept their pace (p99 of a cold start 49 ms -> 34.5 ms,
+ * frames over 50 ms 56 -> 15). KK_COMPILE_CONCURRENCY overrides it; 0 leaves the
+ * application's own concurrency. */
 static dispatch_semaphore_t compile_gate;
 static pthread_once_t compile_gate_once = PTHREAD_ONCE_INIT;
 
@@ -3021,7 +3023,7 @@ static void
 kk_compile_gate_init(void)
 {
    const char *value = getenv("KK_COMPILE_CONCURRENCY");
-   int limit = value ? atoi(value) : 0;
+   int limit = value ? atoi(value) : 3;
 
    if (limit > 0)
       compile_gate = dispatch_semaphore_create(limit);
