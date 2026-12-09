@@ -713,6 +713,9 @@ kk_flush_all_caches_atexit(void)
    kk_prune_lru_budget(_envDir ?: _cacheDir, _cacheDir, _sessionStart, _maxBytes);
 
    NSUInteger indexedCount = 0;
+   struct timespec kk_load_begin, kk_load_end;
+   clock_gettime(CLOCK_MONOTONIC, &kk_load_begin);
+   unsigned long long kk_load_bytes = 0;
    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:_cacheDir error:nil];
    NSArray<NSString *> *sorted = [entries sortedArrayUsingSelector:@selector(compare:)];
    for (NSString *name in sorted) {
@@ -725,6 +728,7 @@ kk_flush_all_caches_atexit(void)
       if (arc) {
          KKArchiveShard *shard = [[KKArchiveShard alloc] initWithArchive:arc path:fullPath];
          if (shard) {
+            kk_load_bytes += (unsigned long long)[[fm attributesOfItemAtPath:fullPath error:nil] fileSize];
             [_archives addObject:shard];
             if ([self loadIndexForShard:shard])
                indexedCount++;
@@ -745,9 +749,13 @@ kk_flush_all_caches_atexit(void)
       return nil;
    }
 
-   fprintf(stderr, "KosmicKrisp: pipeline archive cache ready (%lu shards loaded, %lu indexed from %s, budget=%llu MiB)\n",
-           (unsigned long)_archives.count, (unsigned long)indexedCount, [_cacheDir UTF8String],
-           (unsigned long long)(_maxBytes / (1024ULL * 1024ULL)));
+   clock_gettime(CLOCK_MONOTONIC, &kk_load_end);
+   fprintf(stderr, "KosmicKrisp: pipeline archive cache ready (%lu shards loaded, %lu indexed, %llu MB in %.0f ms from %s, budget=%llu MiB)\n",
+           (unsigned long)_archives.count, (unsigned long)indexedCount,
+           kk_load_bytes / (1024ULL * 1024ULL),
+           (kk_load_end.tv_sec - kk_load_begin.tv_sec) * 1000.0 +
+              (kk_load_end.tv_nsec - kk_load_begin.tv_nsec) / 1000000.0,
+           [_cacheDir UTF8String], (unsigned long long)(_maxBytes / (1024ULL * 1024ULL)));
 
    pthread_mutex_lock(&g_caches_lock);
    if (!g_active_caches)
