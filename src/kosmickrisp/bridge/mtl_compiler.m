@@ -171,6 +171,12 @@ kk_idx_path_for_archive(NSString *arcPath)
    return [arcPath stringByAppendingString:@".idx"];
 }
 
+static bool
+kk_idx_exists_for_archive(NSString *arcPath)
+{
+   return access([kk_idx_path_for_archive(arcPath) fileSystemRepresentation], R_OK) == 0;
+}
+
 static NSString *
 kk_sanitize_component(NSString *raw)
 {
@@ -716,12 +722,20 @@ kk_flush_all_caches_atexit(void)
    struct timespec kk_load_begin, kk_load_end;
    clock_gettime(CLOCK_MONOTONIC, &kk_load_begin);
    unsigned long long kk_load_bytes = 0;
+   NSUInteger unindexed = 0;
    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:_cacheDir error:nil];
    NSArray<NSString *> *sorted = [entries sortedArrayUsingSelector:@selector(compare:)];
    for (NSString *name in sorted) {
       if (![name hasSuffix:@".mtlarc"])
          continue;
       NSString *fullPath = [_cacheDir stringByAppendingPathComponent:name];
+      /* A shard without an index is searched linearly on every miss, and loading it maps its
+       * whole file: the ones written before the index went in beside a shard cost more than the
+       * pipelines they hold. They are left to the LRU budget. */
+      if (!kk_idx_exists_for_archive(fullPath)) {
+         unindexed++;
+         continue;
+      }
       NSURL *url = [NSURL fileURLWithPath:fullPath];
       NSError *err = nil;
       id<MTL4Archive> arc = [_device newArchiveWithURL:url error:&err];
@@ -750,9 +764,9 @@ kk_flush_all_caches_atexit(void)
    }
 
    clock_gettime(CLOCK_MONOTONIC, &kk_load_end);
-   fprintf(stderr, "KosmicKrisp: pipeline archive cache ready (%lu shards loaded, %lu indexed, %llu MB in %.0f ms from %s, budget=%llu MiB)\n",
+   fprintf(stderr, "KosmicKrisp: pipeline archive cache ready (%lu shards loaded, %lu indexed, %lu without an index skipped, %llu MB in %.0f ms from %s, budget=%llu MiB)\n",
            (unsigned long)_archives.count, (unsigned long)indexedCount,
-           kk_load_bytes / (1024ULL * 1024ULL),
+           (unsigned long)unindexed, kk_load_bytes / (1024ULL * 1024ULL),
            (kk_load_end.tv_sec - kk_load_begin.tv_sec) * 1000.0 +
               (kk_load_end.tv_nsec - kk_load_begin.tv_nsec) / 1000000.0,
            [_cacheDir UTF8String], (unsigned long long)(_maxBytes / (1024ULL * 1024ULL)));
