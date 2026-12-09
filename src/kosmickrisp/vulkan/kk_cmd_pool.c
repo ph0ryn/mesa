@@ -12,6 +12,7 @@
 #include "kk_physical_device.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
+#include "kosmickrisp/bridge/mtl_command_buffer.h"
 
 #include "vk_common_entrypoints.h"
 
@@ -94,7 +95,7 @@ kk_cmd_pool_get_allocator(struct kk_cmd_pool *pool)
                                mtl_command_allocator *);
 
    struct kk_device *dev = kk_cmd_pool_device(pool);
-   return mtl_new_command_allocator(dev->mtl_handle);
+   return kk_device_acquire_cmd_allocator(dev);
 }
 
 void
@@ -200,6 +201,13 @@ kk_ResetCommandPool(VkDevice _device, VkCommandPool commandPool,
 
    if (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) {
       kk_cmd_pool_release_mtl_objects(pool);
+   } else {
+      struct kk_device *dev = kk_cmd_pool_device(pool);
+      util_dynarray_foreach(&pool->metal.free_allocators,
+                            mtl_command_allocator *, allocator) {
+         kk_device_release_cmd_allocator(dev, *allocator);
+      }
+      util_dynarray_clear(&pool->metal.free_allocators);
    }
 
    return VK_SUCCESS;

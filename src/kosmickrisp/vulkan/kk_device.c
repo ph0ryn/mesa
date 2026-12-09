@@ -20,6 +20,7 @@
 #include "kk_shader.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
+#include "kosmickrisp/bridge/mtl_command_buffer.h"
 #include "kosmickrisp/bridge/mtl_device.h"
 #include "kosmickrisp/bridge/ns_process_info.h"
 #include "kosmickrisp/compiler/nir_to_msl.h"
@@ -374,6 +375,8 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
    dev->vk.command_dispatch_table = &dev->vk.dispatch_table;
    dev->vk.get_timestamp = kk_get_timestamp;
    kk_device_init_timestamps(dev);
+   simple_mtx_init(&dev->cmd_allocators.lock, mtx_plain);
+   dev->cmd_allocators.free = UTIL_DYNARRAY_INIT;
 
    /* Create a new Metal pipeline compiler for the device */
    dev->mtl_compiler_handle = kk_acquire_compiler(dev);
@@ -482,6 +485,12 @@ fail_vab_memory:
 fail_compiler:
    kk_release_compiler(dev);
 fail_init:
+   util_dynarray_foreach(&dev->cmd_allocators.free, mtl_command_allocator *,
+                         allocator) {
+      mtl_release(*allocator);
+   }
+   util_dynarray_fini(&dev->cmd_allocators.free);
+   simple_mtx_destroy(&dev->cmd_allocators.lock);
    kk_device_finish_timestamps(dev);
    vk_device_finish(&dev->vk);
 fail_alloc:
@@ -530,6 +539,12 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
     * and indirect command buffers */
    kk_device_finish_timestamps(dev);
    kk_device_finish_icbs(dev);
+   util_dynarray_foreach(&dev->cmd_allocators.free, mtl_command_allocator *,
+                         allocator) {
+      mtl_release(*allocator);
+   }
+   util_dynarray_fini(&dev->cmd_allocators.free);
+   simple_mtx_destroy(&dev->cmd_allocators.lock);
 
    /* Release the residency set last once all BOs are released. */
    mtl_release(dev->residency_set.handle);
@@ -650,4 +665,47 @@ kk_SetDebugUtilsObjectNameEXT(VkDevice device,
 #undef CASE
 
    return VK_SUCCESS;
+}
+
+#define KK_DEVICE_CMD_ALLOCATOR_POOL_MAX 32u
+
+mtl_command_allocator *
+kk_device_acquire_cmd_allocator(struct kk_device *dev)
+{
+   mtl_command_allocator *allocator = NULL;
+   simple_mtx_lock(&dev->cmd_allocators.lock);
+   if (util_dynarray_num_elements(&dev->cmd_allocators.free,
+                                  mtl_command_allocator *) > 0u) {
+      allocator = util_dynarray_pop(&dev->cmd_allocators.free,
+                                    mtl_command_allocator *);
+   }
+   simple_mtx_unlock(&dev->cmd_allocators.lock);
+
+   if (allocator != NULL)
+      return allocator;
+
+   return mtl_new_command_allocator(dev->mtl_handle);
+}
+
+void
+kk_device_release_cmd_allocator(struct kk_device *dev,
+                                mtl_command_allocator *allocator)
+{
+   if (allocator == NULL)
+      return;
+
+   mtl_command_allocator_reset(allocator);
+
+   bool keep = false;
+   simple_mtx_lock(&dev->cmd_allocators.lock);
+   if (util_dynarray_num_elements(&dev->cmd_allocators.free,
+                                  mtl_command_allocator *) <
+       KK_DEVICE_CMD_ALLOCATOR_POOL_MAX) {
+      util_dynarray_append(&dev->cmd_allocators.free, allocator);
+      keep = true;
+   }
+   simple_mtx_unlock(&dev->cmd_allocators.lock);
+
+   if (!keep)
+      mtl_release(allocator);
 }

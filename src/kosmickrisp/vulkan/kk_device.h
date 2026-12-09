@@ -117,6 +117,13 @@ struct kk_device {
       mtl_compute_pipeline_state *fill;
    } icbs;
 
+   /* Device-wide pool of reset MTL4CommandAllocator objects shared across
+    * VkCommandPools so idle pools do not each retain multi-MB Metal pools. */
+   struct {
+      simple_mtx_t lock;
+      struct util_dynarray free;
+   } cmd_allocators;
+
    /* Track all heaps the user allocated so we can set them all as resident when
     * recording as required by Metal. */
    struct kk_residency_set residency_set;
@@ -190,6 +197,10 @@ void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
                                            mtl_buffer *buffer);
 void kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
                                                 mtl_buffer *buffer);
+
+mtl_command_allocator *kk_device_acquire_cmd_allocator(struct kk_device *dev);
+void kk_device_release_cmd_allocator(struct kk_device *dev,
+                                     mtl_command_allocator *allocator);
 void kk_device_make_resources_resident(struct kk_device *dev);
 
 enum mtl_stages kk_enabled_stages(struct kk_device *dev);
