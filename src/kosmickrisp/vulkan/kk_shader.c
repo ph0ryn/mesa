@@ -25,6 +25,7 @@
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
+#include <time.h>
 #endif
 
 #include "nir_builder.h"
@@ -3066,10 +3067,22 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
 {
 #ifdef __APPLE__
    kk_compile_gate_wait();
+   struct timespec begin;
+   clock_gettime(CLOCK_MONOTONIC, &begin);
    VkResult result = kk_compile_shaders_impl(device, shader_count, infos, state,
                                              enabled_features, pAllocator,
                                              shaders_out);
    kk_compile_gate_signal();
+   struct timespec end;
+   clock_gettime(CLOCK_MONOTONIC, &end);
+   const long long elapsed_ms = (end.tv_sec - begin.tv_sec) * 1000ll +
+                                (end.tv_nsec - begin.tv_nsec) / 1000000ll;
+   if (elapsed_ms >= 40) {
+      /* A frame that waits on this waits for all of it: say which compiles hold
+       * the caller up, and how long the Metal side of them was. */
+      mesa_logi("KosmicKrisp: compiling %u shader stage(s) took %lld ms",
+                shader_count, elapsed_ms);
+   }
    return result;
 #else
    return kk_compile_shaders_impl(device, shader_count, infos, state,
