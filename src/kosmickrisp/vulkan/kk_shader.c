@@ -3513,18 +3513,30 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
       goto fail_views;
 
    /* Only retain owned copies if lazy stats pipeline compilation may need them
-    * later in kk_shader_get_stats_pipeline(). */
-   struct msl_compile_data vs_view = shader->msl_data[MESA_SHADER_VERTEX];
+    * later in kk_shader_get_stats_pipeline(). That builds the pipeline from the
+    * MSL of the stage that feeds the fragment shader: the vertex stage when
+    * nothing follows it, or the geometry or tessellation stage that does, since
+    * kk_new_render_pipeline takes the last of the additional stages. Keeping the
+    * vertex stage alone left the other ones cleared, and building from a NULL
+    * MSL is a crash. */
+   struct msl_compile_data views[MESA_SHADER_STAGES];
+   memcpy(views, shader->msl_data, sizeof(views));
    struct msl_compile_data fs_stats_view = shader->fs_stats;
    kk_shader_clear_msl_views(shader);
 
    if (info.stage == MESA_SHADER_VERTEX && info.has_fs_stats) {
-      kk_msl_copy(&shader->msl_data[MESA_SHADER_VERTEX], &vs_view);
+      bool copied = true;
+
+      u_foreach_bit(stage, info.vs.additional_stages_bits |
+                              BITFIELD_BIT(MESA_SHADER_VERTEX)) {
+         kk_msl_copy(&shader->msl_data[stage], &views[stage]);
+         copied &= shader->msl_data[stage].code != NULL &&
+                   shader->msl_data[stage].entrypoint_name != NULL;
+      }
       kk_msl_copy(&shader->fs_stats, &fs_stats_view);
-      if (shader->msl_data[MESA_SHADER_VERTEX].code == NULL ||
-          shader->msl_data[MESA_SHADER_VERTEX].entrypoint_name == NULL ||
-          shader->fs_stats.code == NULL ||
-          shader->fs_stats.entrypoint_name == NULL) {
+      copied &= shader->fs_stats.code != NULL &&
+                shader->fs_stats.entrypoint_name != NULL;
+      if (!copied) {
          result = VK_ERROR_OUT_OF_HOST_MEMORY;
          goto fail_owned;
       }
