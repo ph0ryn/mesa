@@ -33,8 +33,6 @@ struct vk_pipeline_cache;
 struct kk_residency_set {
    simple_mtx_t mutex;
    mtl_residency_set *handle;
-   /* Whether an allocation was added or removed since the last commit. */
-   bool changed;
 };
 
 struct mtl_sampler_packed {
