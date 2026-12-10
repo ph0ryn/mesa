@@ -3512,34 +3512,52 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
    if (result != VK_SUCCESS)
       goto fail_views;
 
-   /* Only retain owned copies if lazy stats pipeline compilation may need them
-    * later in kk_shader_get_stats_pipeline(). That builds the pipeline from the
-    * MSL of the stage that feeds the fragment shader: the vertex stage when
-    * nothing follows it, or the geometry or tessellation stage that does, since
-    * kk_new_render_pipeline takes the last of the additional stages. Keeping the
-    * vertex stage alone left the other ones cleared, and building from a NULL
-    * MSL is a crash. */
+   /* The views point into the disk cache's blob, which is freed as soon as this
+    * callback returns, so the shader keeps owned copies of every MSL it may be
+    * asked for later: the lazy statistics pipeline builds from the stage that
+    * feeds the fragment shader (the last of the additional stages when a
+    * geometry or tessellation shader is there), and a shader that is dropped
+    * serialises its views again. */
    struct msl_compile_data views[MESA_SHADER_STAGES];
+   struct msl_compile_data gs_main = shader->gs_main;
+   struct msl_compile_data gs_count = shader->gs_count;
+   struct msl_compile_data gs_pre = shader->gs_pre;
+   struct msl_compile_data fs_stats = shader->fs_stats;
+   bool copied = true;
+
    memcpy(views, shader->msl_data, sizeof(views));
-   struct msl_compile_data fs_stats_view = shader->fs_stats;
    kk_shader_clear_msl_views(shader);
 
-   if (info.stage == MESA_SHADER_VERTEX && info.has_fs_stats) {
-      bool copied = true;
-
-      u_foreach_bit(stage, info.vs.additional_stages_bits |
-                              BITFIELD_BIT(MESA_SHADER_VERTEX)) {
-         kk_msl_copy(&shader->msl_data[stage], &views[stage]);
-         copied &= shader->msl_data[stage].code != NULL &&
-                   shader->msl_data[stage].entrypoint_name != NULL;
-      }
-      kk_msl_copy(&shader->fs_stats, &fs_stats_view);
+   for (unsigned stage = 0; stage < MESA_SHADER_STAGES; stage++) {
+      if (views[stage].code == NULL)
+         continue;
+      kk_msl_copy(&shader->msl_data[stage], &views[stage]);
+      copied &= shader->msl_data[stage].code != NULL &&
+                shader->msl_data[stage].entrypoint_name != NULL;
+   }
+   if (gs_main.code) {
+      kk_msl_copy(&shader->gs_main, &gs_main);
+      copied &= shader->gs_main.code != NULL &&
+                shader->gs_main.entrypoint_name != NULL;
+   }
+   if (gs_count.code) {
+      kk_msl_copy(&shader->gs_count, &gs_count);
+      copied &= shader->gs_count.code != NULL &&
+                shader->gs_count.entrypoint_name != NULL;
+   }
+   if (gs_pre.code) {
+      kk_msl_copy(&shader->gs_pre, &gs_pre);
+      copied &= shader->gs_pre.code != NULL &&
+                shader->gs_pre.entrypoint_name != NULL;
+   }
+   if (fs_stats.code) {
+      kk_msl_copy(&shader->fs_stats, &fs_stats);
       copied &= shader->fs_stats.code != NULL &&
                 shader->fs_stats.entrypoint_name != NULL;
-      if (!copied) {
-         result = VK_ERROR_OUT_OF_HOST_MEMORY;
-         goto fail_owned;
-      }
+   }
+   if (!copied) {
+      result = VK_ERROR_OUT_OF_HOST_MEMORY;
+      goto fail_owned;
    }
 
    *shader_out = &shader->vk;
