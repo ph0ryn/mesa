@@ -3023,7 +3023,10 @@ static void
 kk_compile_gate_init(void)
 {
    const char *value = getenv("KK_COMPILE_CONCURRENCY");
-   int limit = value ? atoi(value) : 3;
+   /* Off by default: a game that blocks a thread on a compile while another thread waits for
+    * that one can deadlock when the compiles are held back, and the saving of a game hung at
+    * its loading screen that way once. The cap is worth trying with a number. */
+   int limit = value ? atoi(value) : 0;
 
    if (limit > 0)
       compile_gate = dispatch_semaphore_create(limit);
