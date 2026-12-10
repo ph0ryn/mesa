@@ -731,12 +731,14 @@ kk_flush_all_caches_atexit(void)
       if (![name hasSuffix:@".mtlarc"])
          continue;
       NSString *fullPath = [_cacheDir stringByAppendingPathComponent:name];
-      /* A shard without an index is searched linearly on every miss, and loading it maps its
-       * whole file: the shards written before the index went in beside one came to 2.7 GB and
-       * half a second of every start, and their pipelines are compiled again either way often
-       * enough that the frames do not tell the two apart. KK_PIPELINE_CACHE_INDEXED_ONLY=0
-       * loads them. */
-      if (debug_get_bool_option("KK_PIPELINE_CACHE_INDEXED_ONLY", true) &&
+      /* A shard without an index is searched linearly on every miss and maps its whole file,
+       * so skipping them is cheaper at start: the shards written before the index went in came
+       * to another 2.7 GB and half a second. They are loaded anyway, because the pipelines they
+       * hold are otherwise compiled again the first time a save needs them, which stalls the
+       * frames that the game shows while it loads. Loaded: 89 shards, 5.8 GB, 1.2 s; skipped: 44
+       * shards, 3.2 GB, 0.7 s and a burst of compiles at the load. KK_PIPELINE_CACHE_INDEXED_ONLY=1
+       * skips them again. */
+      if (debug_get_bool_option("KK_PIPELINE_CACHE_INDEXED_ONLY", false) &&
           !kk_idx_exists_for_archive(fullPath)) {
          unindexed++;
          continue;
